@@ -26,6 +26,7 @@ import { groundMaterial } from './engine/ground-material'
 import { shoreField, shoreTexture } from './engine/shore'
 import type { ShoreEdge } from './engine/shore'
 import { SEA, SEA_MARGIN, seaMesh } from './engine/water'
+import { plantInWind } from './engine/wind'
 import { PALETTE, ramp, rampTexture, smoothstep, tint } from './palette'
 
 function mulberry32(seed: number): () => number {
@@ -458,7 +459,7 @@ export class Island {
   }
 
   private buildTerrain(): void {
-    const mat = groundMaterial()
+    const mat = groundMaterial(HEX_R, GROUND_Y)
     this.terrainMat = mat
     const pos: number[] = []
     const nor: number[] = []
@@ -1120,6 +1121,7 @@ export class Island {
     }
     const leaves = new InstancedMesh(leafGeo, leafMat, cells.length)
     leaves.castShadow = true
+    plantInWind(leaves, { foot: -1.65, height: 2.54, give: 0.42 })
 
     const d = new Object3D()
     const leafColors = [PALETTE.leafA, PALETTE.leafB, PALETTE.leafC]

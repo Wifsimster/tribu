@@ -136,6 +136,9 @@ flowchart TD
   précédente au lieu de redessiner la scène : aucun appel de dessin de plus.
 - **Le ciel est une fonction, pas une texture.** `skyAt()` sert au fond, à la fonte de la
   mer dans l'horizon et aux reflets : il n'y a pas de couture à l'horizon.
+- **Le vent se calcule dans le shader.** `engine/wind.ts` ploie les arbres à partir d'une
+  même rafale qui traverse l'île ; le matériau d'ombre reçoit la même déformation. Le
+  biseau des tuiles est une normale inclinée au bord de l'hexagone : aucun triangle de plus.
 - **Quatre paliers de qualité.** `haute`, `moyenne`, `sobre`, `minimale`
   (`engine/quality.ts`). Un écran tactile part de `moyenne` (DPR 1,75). Si la médiane
   des images reste au-dessus de 24 ms, le jeu descend d'un palier ; si descendre jusqu'en bas n'y change

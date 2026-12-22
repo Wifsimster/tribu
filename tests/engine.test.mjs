@@ -6,7 +6,9 @@ const { tone, untone } = await import('../src/render/engine/tone.ts')
 const { shoreField, SHORE_REACH } = await import('../src/render/engine/shore.ts')
 const { cloudGeometry } = await import('../src/render/engine/clouds.ts')
 const { waterline } = await import('../src/render/engine/waterline.ts')
-const { BoxGeometry, SphereGeometry } = await import('three')
+const { plantInWind } = await import('../src/render/engine/wind.ts')
+const { groundMaterial } = await import('../src/render/engine/ground-material.ts')
+const { BoxGeometry, InstancedMesh, MeshToonMaterial, ShaderLib, SphereGeometry } = await import('three')
 const { mergeGeometries } = await import('three/examples/jsm/utils/BufferGeometryUtils.js')
 const { PALETTE } = await import('../src/render/palette.ts')
 
@@ -155,4 +157,35 @@ test('flottaison : la coupe suit la coque au ras de l’eau, pas sa boîte englo
   const pole = mergeGeometries([new BoxGeometry(4, 0.4, 2), new BoxGeometry(0.05, 2, 0.05).translate(0, 0, 3)])
   assert.ok(Math.abs(waterline(pole).halfZ - 1) < 1e-6)
   assert.ok(waterline(new BoxGeometry(2, 0.4, 2), 5).halfX > 0)
+})
+
+const compiled = (mat, lib) => {
+  const shader = { uniforms: {}, vertexShader: lib.vertexShader, fragmentShader: lib.fragmentShader }
+  mat.onBeforeCompile(shader)
+  return shader
+}
+
+test('vent : l’arbre et son ombre reçoivent la même déformation, sans perdre le réglage d’origine', () => {
+  const mat = new MeshToonMaterial()
+  let kept = 0
+  mat.onBeforeCompile = () => kept++
+  const mesh = new InstancedMesh(new BoxGeometry(), mat, 1)
+  plantInWind(mesh, { foot: -1, height: 2, give: 0.4 })
+  const tree = compiled(mat, ShaderLib.toon)
+  const shadow = compiled(mesh.customDepthMaterial, ShaderLib.depth)
+  assert.equal(kept, 1)
+  const push = (s) => s.vertexShader.match(/vec2 root[\s\S]*?#endif/)?.[0]
+  assert.ok(push(tree))
+  assert.equal(push(tree), push(shadow))
+  assert.equal(tree.uniforms.uTime, shadow.uniforms.uTime)
+  let freed = false
+  mesh.customDepthMaterial.addEventListener('dispose', () => (freed = true))
+  mat.dispose()
+  assert.ok(freed)
+})
+
+test('sol : les morceaux de shader remplacés existent toujours dans three.js', () => {
+  const ground = compiled(groundMaterial(1, 0.88), ShaderLib.lambert)
+  for (const piece of ['float wet =', 'float inset =', 'float bounce =', 'varying vec3 vGround;']) assert.ok(ground.fragmentShader.includes(piece), piece)
+  assert.ok(ground.vertexShader.includes('vGround = position;'))
 })

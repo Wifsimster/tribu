@@ -2,7 +2,30 @@ import { MeshLambertMaterial } from 'three'
 import { PALETTE } from '../palette'
 import { SEA } from './water'
 
-export function groundMaterial(): MeshLambertMaterial {
+const BEVEL = 0.055
+const TILT = 0.5
+
+function chisel(radius: number, top: number): string {
+  const r = radius.toFixed(5)
+  return [
+    '#include <normal_fragment_maps>',
+    `if (abs(vGround.y - ${top.toFixed(4)}) < 0.01) {`,
+    `  vec2 cell = vec2(3.0, 1.7320508) * ${r};`,
+    '  vec2 near = mod(vGround.xz + 0.5 * cell, cell) - 0.5 * cell;',
+    '  vec2 other = mod(vGround.xz, cell) - 0.5 * cell;',
+    '  if (dot(other, other) < dot(near, near)) near = other;',
+    '  vec2 q = abs(near);',
+    '  float slant = q.x * 0.8660254 + q.y * 0.5;',
+    '  vec2 out_ = q.y > slant ? vec2(0.0, sign(near.y)) : sign(near) * vec2(0.8660254, 0.5);',
+    `  float inset = 0.8660254 * ${r} - max(q.y, slant);`,
+    '  float px = max(fwidth(vGround.x), fwidth(vGround.z));',
+    `  float cut = (1.0 - smoothstep(0.0, ${BEVEL} + px * 0.5, inset)) * clamp(${(BEVEL * 2).toFixed(3)} / max(px, 1e-4) - 0.35, 0.0, 1.0);`,
+    `  normal = normalize(normal + (viewMatrix * vec4(out_.x, 0.0, out_.y, 0.0)).xyz * cut * ${TILT});`,
+    '}',
+  ].join('\n')
+}
+
+export function groundMaterial(radius: number, top: number): MeshLambertMaterial {
   const mat = new MeshLambertMaterial({ vertexColors: true })
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = SEA.uTime
@@ -23,6 +46,7 @@ export function groundMaterial(): MeshLambertMaterial {
           'diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb * 0.8, uWet, 0.18), wet);',
         ].join('\n'),
       )
+      .replace('#include <normal_fragment_maps>', chisel(radius, top))
       .replace(
         '#include <opaque_fragment>',
         [
