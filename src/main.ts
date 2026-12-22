@@ -1625,8 +1625,10 @@ let fpsLast = 0
 function frame(now: number): void {
   requestAnimationFrame(frame)
   const t0 = fpsPanel ? performance.now() : 0
-  const dt = Math.min((now - last) / 1000, 0.1)
+  const rawMs = now - last
+  const dt = Math.min(rawMs / 1000, 0.1)
   last = now
+  stage.pace(rawMs)
   const wall = Date.now()
   const gap = (wall - lastWall) / 1000
   lastWall = wall
@@ -1766,7 +1768,8 @@ function frame(now: number): void {
       const info = stage.renderer.info.render
       fpsPanel.textContent =
         `${(1000 / med).toFixed(0)} fps  (5 % pires : ${(1000 / worst).toFixed(0)})\n` +
-        `js ${fpsJs.toFixed(1)} ms · ${info.calls} appels · ${(info.triangles / 1000).toFixed(0)} k tris`
+        `js ${fpsJs.toFixed(1)} ms · ${info.calls} appels · ${(info.triangles / 1000).toFixed(0)} k tris\n` +
+        `qualité ${stage.quality}`
       fpsDts.length = 0
     }
   }

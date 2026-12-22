@@ -50,6 +50,12 @@ const SAVE = {
   tribe: null,
 }
 
+const NEIGHBORS = [
+  { id: 'readme-1', name: 'Les Veilleurs', age: 7, day: 40, techs: 40, wonders: 2, feats: 0, relics: 0, legacy: 0, seed: 1, seen: 0 },
+  { id: 'readme-2', name: 'Ceux du Rivage', age: 4, day: 20, techs: 24, wonders: 0, feats: 0, relics: 0, legacy: 0, seed: 2, seen: 0 },
+  { id: 'readme-3', name: 'Les Fils du Sel', age: 9, day: 60, techs: 52, wonders: 3, feats: 0, relics: 0, legacy: 0, seed: 3, seen: 0 },
+]
+
 const SHOTS = [
   { label: 'screenshot', preset: 'desktop', hour: '0.22' },
   { label: 'screenshot-nuit', preset: 'desktop', hour: '0.78' },
@@ -76,19 +82,20 @@ for (const { label, preset, hour } of SHOTS) {
     locale: 'fr-FR',
   })
 
-  await context.addInitScript((save) => {
+  await context.addInitScript(([save, neighbors]) => {
     try {
       localStorage.setItem('tribu.save.v1', JSON.stringify({ ...save, t: Date.now() }))
       localStorage.setItem('tribu.sound.v1', '0')
+      if (neighbors) localStorage.setItem('tribu.neighbors.v1', JSON.stringify(neighbors))
     } catch {
     }
-  }, SAVE)
+  }, [SAVE, /^http:\/\/(127\.0\.0\.1|localhost)/.test(url) ? NEIGHBORS : null])
 
   await blockAudience(context)
   const page = await context.newPage()
   const consoleWatch = watchConsole(page)
 
-  await page.goto(`${url}?nomenu=1&h=${hour}`, { waitUntil: 'domcontentloaded', timeout: 60000 })
+  await page.goto(`${url}?nomenu=1&h=${hour}&q=haute`, { waitUntil: 'domcontentloaded', timeout: 60000 })
   await page.waitForFunction(() => window.__tribu?.ready === true, { timeout: 30000 })
   await page.waitForTimeout(settle)
 

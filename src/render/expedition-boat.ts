@@ -16,7 +16,8 @@ import {
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { PALETTE } from './palette'
 import { loadModels } from './models'
-import { BOAT_MODELS, VEHICLE_SCALE, headingYaw, vehicleGeometry } from './vehicles'
+import { floatHull } from './engine/water'
+import { BOAT_DRAFT, BOAT_MODELS, VEHICLE_SCALE, headingYaw, vehicleGeometry } from './vehicles'
 
 function tinted(geo: BufferGeometry, color: Color, x = 0, y = 0, z = 0): BufferGeometry {
   geo.translate(x, y, z)
@@ -280,9 +281,11 @@ export class ExpeditionBoat {
   }
 
   update(dt: number, time: number): void {
+    const draft = BOAT_DRAFT[BOAT_MODELS[this.tier]!]
+    floatHull(1, this.group, this.tiers[this.tier]!, draft)
     if (this.state === 'hidden') {
       if (this.moor && this.group.visible) {
-        this.group.position.y = Math.sin(time * 1.5) * 0.035
+        this.group.position.y = Math.sin(time * 1.5) * 0.035 - draft
         this.group.rotation.z = Math.sin(time * 1.1) * 0.03
       }
       return
@@ -296,7 +299,7 @@ export class ExpeditionBoat {
     const dz = this.to.z - this.from.z
     this.group.rotation.y = headingYaw(dx, dz)
 
-    this.group.position.y = Math.sin(time * 1.8) * 0.05
+    this.group.position.y = Math.sin(time * 1.8) * 0.05 - draft
     this.group.rotation.z = Math.sin(time * 1.4) * 0.04
 
     if (k >= 1) {

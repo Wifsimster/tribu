@@ -6,6 +6,17 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: '3.73.0',
+    title: 'Une vraie mer autour de ton île',
+    items: [
+      "L'eau est entièrement refaite : le fond de sable se voit par transparence dans le lagon, les arbres, les falaises et ton bateau s'y reflètent, l'écume vient mourir contre le rivage et les pilotis, et le soleil comme la lune y tracent leur chemin de lumière. Les bateaux flottent enfin dans l'eau, pas au-dessus.",
+      "Le coucher de soleil devient chaud, et la nuit se lit enfin : la lune éclaire l'île et projette des ombres, les feux et les réverbères rayonnent.",
+      "Les ombres se posent au pied des bâtiments et des rochers, les nuages sont de vrais nuages qui s'effacent au-dessus du village, et les îles voisines se perdent dans la brume.",
+      "Les aurores boréales étaient annoncées mais passaient hors du cadre : elles se voient maintenant, et la mer en prend la couleur.",
+      "Si ton appareil peine, le jeu allège l'image tout seul pour rester fluide.",
+    ],
+  },
+  {
     version: '3.72.5',
     title: 'Un seul chemin au Néolithique',
     items: [

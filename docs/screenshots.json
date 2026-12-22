@@ -1,6 +1,6 @@
 {
-  "url": "https://tribu.battistella.ovh",
-  "capturedAt": "2026-08-24T12:24:58.822Z",
+  "url": "http://127.0.0.1:4179/",
+  "capturedAt": "2026-12-22T18:43:59.582Z",
   "runs": [
     {
       "label": "screenshot",
@@ -8,15 +8,16 @@
       "hour": "0.22",
       "file": "docs/screenshot.png",
       "info": {
-        "calls": 87,
-        "triangles": 131446,
-        "programs": 31,
-        "geometries": 60,
-        "textures": 10,
+        "calls": 83,
+        "triangles": 80021,
+        "programs": 33,
+        "geometries": 57,
+        "textures": 15,
         "age": 6,
         "techs": 35
       },
-      "errors": []
+      "errors": [],
+      "warnings": []
     },
     {
       "label": "screenshot-nuit",
@@ -24,31 +25,16 @@
       "hour": "0.78",
       "file": "docs/screenshot-nuit.png",
       "info": {
-        "calls": 68,
-        "triangles": 77729,
-        "programs": 27,
-        "geometries": 62,
-        "textures": 12,
+        "calls": 81,
+        "triangles": 79763,
+        "programs": 33,
+        "geometries": 55,
+        "textures": 17,
         "age": 6,
         "techs": 35
       },
-      "errors": []
-    },
-    {
-      "label": "screenshot-mobile",
-      "preset": "mobile",
-      "hour": "0.22",
-      "file": "docs/screenshot-mobile.png",
-      "info": {
-        "calls": 91,
-        "triangles": 131670,
-        "programs": 31,
-        "geometries": 64,
-        "textures": 10,
-        "age": 6,
-        "techs": 35
-      },
-      "errors": []
+      "errors": [],
+      "warnings": []
     }
   ]
 }

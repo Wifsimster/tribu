@@ -3,12 +3,10 @@ import {
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
-  CircleGeometry,
   Color,
   ConeGeometry,
   CylinderGeometry,
   DodecahedronGeometry,
-  DoubleSide,
   Group,
   IcosahedronGeometry,
   InstancedMesh,
@@ -23,7 +21,12 @@ import {
   Vector3,
 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { PALETTE, SUN_DIR, ramp, rampTexture, smoothstep, tint } from './palette'
+import { distantMaterial } from './engine/distant-material'
+import { groundMaterial } from './engine/ground-material'
+import { shoreField, shoreTexture } from './engine/shore'
+import type { ShoreEdge } from './engine/shore'
+import { SEA, SEA_MARGIN, seaMesh } from './engine/water'
+import { PALETTE, ramp, rampTexture, smoothstep, tint } from './palette'
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0
@@ -54,17 +57,6 @@ function valueNoise(x: number, y: number, seed: number): number {
   return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v
 }
 
-function fastAtan2(y: number, x: number): number {
-  const ax = Math.abs(x)
-  const ay = Math.abs(y)
-  const a = Math.min(ax, ay) / (Math.max(ax, ay) + 1e-12)
-  const s = a * a
-  let r = ((-0.0464964749 * s + 0.15931422) * s - 0.327622764) * s * a + a
-  if (ay > ax) r = 1.57079637 - r
-  if (x < 0) r = 3.14159274 - r
-  return y < 0 ? -r : r
-}
-
 function fbm(x: number, y: number, seed: number): number {
   return valueNoise(x, y, seed) * 0.64 + valueNoise(x * 2.3, y * 2.3, seed + 17) * 0.36
 }
@@ -91,19 +83,6 @@ function hexNormal(k: number): [number, number] {
   const a = (Math.PI / 3) * k + Math.PI / 6
   return [Math.cos(a), Math.sin(a)]
 }
-function seabedHex(
-  vert: (x: number, y: number, z: number, nx: number, ny: number, nz: number, s: number) => number,
-  x: number,
-  z: number,
-  s: number,
-): number {
-  const t0 = vert(x + HEX_R, -0.01, z, 0, 1, 0, s)
-  for (let c = 1; c < 6; c++) {
-    const [vx, vz] = hexVertex(c)
-    vert(x + vx, -0.01, z + vz, 0, 1, 0, s)
-  }
-  return t0
-}
 function hexDistance(aq: number, ar: number, bq: number, br: number): number {
   const dq = aq - bq
   const dr = ar - br
@@ -124,11 +103,6 @@ const tmpTint = new Color()
 
 const CAP = 0.3
 export const GROUND_Y = 0.88
-const BED_Y = -0.02
-const WET = 0.34
-const ROW_H = 0.62
-const ROWS_CLIFF = 6
-const ROWS_BEACH = 4
 const PLAZA_RADIUS = 5.1
 const TROD = { x: -0.6, z: 0.6, r: 4.1 }
 const CLEAR_RADIUS = 8.6
@@ -145,11 +119,6 @@ function clearRadius(x: number, z: number, growth = 1): number {
 
 const EDGE_BASE = 9.6
 const DEFAULT_SEED = 1337
-
-const SUN_H = 1 / Math.hypot(SUN_DIR.x, SUN_DIR.z)
-const SUN_HX = SUN_DIR.x * SUN_H
-const SUN_HZ = SUN_DIR.z * SUN_H
-const HULL_BINS = 256
 
 function shoreEdge(theta: number, seed: number, growth = 1): number {
   return (
@@ -271,6 +240,7 @@ export class Island {
 
   setDaylight(k: number): void {
     const c = tmpTint.setRGB(1, 1, 1).lerp(this.nightTint, 1 - k)
+    SEA.uSeaLight.value.copy(c)
     for (const m of this.unlit) m.color.copy(c)
     if (this.neighborFires && this.neighborFireMat) {
       const night = 1 - k
@@ -286,8 +256,6 @@ export class Island {
   readonly buildSlots: Vector3[] = []
   private kindOf = new Map<InstancedMesh, NodeKind>()
   private byKey = new Map<number, Cell>()
-  private hull = new Float32Array(HULL_BINS)
-  private shadowProf = new Float32Array(HULL_BINS)
 
   readonly radius: number
 
@@ -358,12 +326,8 @@ export class Island {
     }
 
     this.bakeRim()
-    this.bakeFootprint()
     this.buildTerrain()
-    this.buildFoundation()
-    this.buildWater()
-    this.buildRipple()
-    this.buildWaterline()
+    this.buildSea()
     this.buildHorizons()
     this.scatter(rnd)
 
@@ -380,79 +344,6 @@ export class Island {
 
   get seedValue(): number {
     return this.seed
-  }
-
-  private bakeFootprint(): void {
-    const step = (Math.PI * 2) / HULL_BINS
-    for (let i = 0; i < HULL_BINS; i++) {
-      this.hull[i] = (shoreEdge(i * step, this.seed, this.growth) - 0.7) * TILE
-    }
-    const h = TILE / 2
-    const depth = new Float32Array(HULL_BINS)
-    for (const c of this.cells) {
-      if (!c.rim) continue
-      const a0 = Math.atan2(c.z, c.x)
-      let lo = 0
-      let hi = 0
-      let far = 0
-      for (let k = 0; k < 4; k++) {
-        const cx = c.x + (k & 1 ? h : -h)
-        const cz = c.z + (k & 2 ? h : -h)
-        far = Math.max(far, Math.hypot(cx, cz))
-        let a = Math.atan2(cz, cx) - a0
-        if (a > Math.PI) a -= Math.PI * 2
-        else if (a < -Math.PI) a += Math.PI * 2
-        lo = Math.min(lo, a)
-        hi = Math.max(hi, a)
-      }
-      const i0 = Math.floor((a0 + lo) / step)
-      const i1 = Math.ceil((a0 + hi) / step)
-      const dv = c.beach ? 0.4 : 1
-      for (let i = i0; i <= i1; i++) {
-        const j = ((i % HULL_BINS) + HULL_BINS) % HULL_BINS
-        if (far > this.hull[j]!) this.hull[j] = far
-        if (dv > depth[j]!) depth[j] = dv
-      }
-    }
-    const smooth = new Float32Array(HULL_BINS)
-    for (let i = 0; i < HULL_BINS; i++) {
-      smooth[i] =
-        this.hull[(i + HULL_BINS - 1) % HULL_BINS]! * 0.25 +
-        this.hull[i]! * 0.5 +
-        this.hull[(i + 1) % HULL_BINS]! * 0.25
-    }
-    this.hull = smooth
-    const W = 10
-    const raw = new Float32Array(HULL_BINS)
-    for (let i = 0; i < HULL_BINS; i++) {
-      let mean = 0
-      for (let k = -W; k <= W; k++) mean += this.hull[(i + k + HULL_BINS) % HULL_BINS]!
-      mean /= 2 * W + 1
-      const conc = Math.min(1, Math.max(0, (mean - this.hull[i]!) / (0.8 * TILE)))
-      raw[i] = Math.min(1, 0.12 + 0.62 * depth[i]! + 0.55 * conc)
-    }
-    for (let i = 0; i < HULL_BINS; i++) {
-      this.shadowProf[i] =
-        raw[(i + HULL_BINS - 2) % HULL_BINS]! * 0.15 +
-        raw[(i + HULL_BINS - 1) % HULL_BINS]! * 0.2 +
-        raw[i]! * 0.3 +
-        raw[(i + 1) % HULL_BINS]! * 0.2 +
-        raw[(i + 2) % HULL_BINS]! * 0.15
-    }
-  }
-
-  private shadowAt(theta: number): number {
-    const f = (((theta / (Math.PI * 2)) % 1) + 1) * HULL_BINS
-    const i = Math.floor(f)
-    const k = f - i
-    return this.shadowProf[i % HULL_BINS]! * (1 - k) + this.shadowProf[(i + 1) % HULL_BINS]! * k
-  }
-
-  private hullAt(theta: number): number {
-    const f = (((theta / (Math.PI * 2)) % 1) + 1) * HULL_BINS
-    const i = Math.floor(f)
-    const k = f - i
-    return this.hull[i % HULL_BINS]! * (1 - k) + this.hull[(i + 1) % HULL_BINS]! * k
   }
 
   private bakeRim(): void {
@@ -567,10 +458,8 @@ export class Island {
   }
 
   private buildTerrain(): void {
-    const mat = new MeshLambertMaterial({ vertexColors: true })
+    const mat = groundMaterial()
     this.terrainMat = mat
-    const rims = this.cells.filter((c) => c.rim)
-
     const pos: number[] = []
     const nor: number[] = []
     const slot: number[] = []
@@ -672,35 +561,7 @@ export class Island {
     this.terrainBase = base
     this.terrainSlots = slots
 
-    const contactMat = new MeshBasicMaterial()
-    this.unlit.push(contactMat)
-    const bandGeo = new CylinderGeometry(HEX_R, HEX_R, 1, 6, 1, true, Math.PI / 2)
-    const contact = new InstancedMesh(bandGeo, contactMat, rims.length)
-    const dummy = new Object3D()
-    const wetColor = new Color()
-
-    let ci = 0
-    rims.forEach((c) => {
-      const shore = c.beach ? PALETTE.sand : PALETTE.earth
-      const len = Math.hypot(c.outx, c.outz)
-      const nx = len > 0 ? c.outx / len : c.x / (Math.hypot(c.x, c.z) + 1e-6)
-      const nz = len > 0 ? c.outz / len : c.z / (Math.hypot(c.x, c.z) + 1e-6)
-      const facing = nx * SUN_HX + nz * SUN_HZ
-      const shade = 0.5 - 0.5 * facing
-
-      dummy.position.set(c.x, WET / 2, c.z)
-      dummy.scale.set(1.008, WET, 1.008)
-      dummy.updateMatrix()
-      contact.setMatrixAt(ci, dummy.matrix)
-      wetColor.copy(shore).multiplyScalar(0.26).lerp(PALETTE.waterDeep, 0.5 + shade * 0.22)
-      contact.setColorAt(ci, wetColor)
-      ci++
-    })
-    contact.count = ci
-
-    contact.instanceMatrix.needsUpdate = true
-    if (contact.instanceColor) contact.instanceColor.needsUpdate = true
-    this.group.add(mesh, contact)
+    this.group.add(mesh)
   }
 
   private plotGroundDecor(
@@ -731,15 +592,6 @@ export class Island {
     }
     const FLOWERS = [new Color('#fbf7ea'), new Color('#f7d54a'), new Color('#f29abb'), new Color('#b99cf0')]
     const REEDS = [new Color('#b8a25c'), new Color('#8f9a4b'), new Color('#a58a4e')]
-    const floor = PALETTE.sand.clone().lerp(PALETTE.waterShallow, 0.3)
-    for (const p of this.land) {
-      if (!plotLook(p.kind).cove || this.byKey.has(key(p.q, p.r))) continue
-      const s = first + colors.length
-      colors.push({ color: floor, snow: 0.1 })
-      const [x, z] = hexCenter(p.q, p.r)
-      const t0 = seabedHex(vert, x, z, s)
-      for (let c = 1; c < 5; c++) tri(t0, t0 + c, t0 + c + 1, 0, 1, 0)
-    }
     for (const p of this.land) {
       if (p.kind !== 'prairie' && p.kind !== 'roseliere') continue
       const rnd = plotRandom(this.seed, p, 0x51ed)
@@ -777,302 +629,26 @@ export class Island {
     return colors
   }
 
-  private buildFoundation(): void {
-    const verts: number[] = []
-    const colors: number[] = []
-    const index: number[] = []
-    const milk = PALETTE.water.clone().lerp(PALETTE.waterDeep, 0.25)
-    const wall = new Color()
-    const cj = new Color()
-    const water = (gx: number, gz: number): boolean => !this.byKey.has(key(gx, gz))
-    const aOf = (t: number): number => 0.95 * Math.pow(1 - t, 1.3)
-    const fruit = (t: number): number => 0.28 * t * t + 0.04 * t
-
-    const endCode = (c: Cell, ex: number, ez: number, nx: number, nz: number): number => {
-      if (water(c.gx + ex, c.gz + ez)) return 1
-      return water(c.gx + ex + nx, c.gz + ez + nz) ? 0 : -1
-    }
-
-    const curtain = (
-      c: Cell,
-      nx: number,
-      nz: number,
-      ax: number, az: number,
-      bx: number, bz: number,
-      codeA: number,
-      codeB: number,
-    ): void => {
-      const rows = c.beach ? ROWS_BEACH : ROWS_CLIFF
-      const shore = c.beach ? PALETTE.sand : PALETTE.earth
-      const facing = nx * SUN_HX + nz * SUN_HZ
-      const shade = 0.5 - 0.5 * facing
-      wall.copy(shore).multiplyScalar(0.72 - shade * 0.12)
-      const tx = (bx - ax) / HEX_R
-      const tz = (bz - az) / HEX_R
-      const b = verts.length / 3
-      let y = 0
-      for (let j = 0; j <= rows; j++) {
-        const t = j / rows
-        if (j > 0) y -= ROW_H * (1 + (j - 1) * 0.18)
-        const f = fruit(t)
-        cj.copy(wall).lerp(milk, 0.06 + 0.9 * Math.pow(t, 1.6))
-        cj.multiplyScalar(1 + (j % 2 === 0 ? 0.05 : -0.05) * (1 - t))
-        const a = aOf(t)
-        verts.push(
-          ax - nx * f + tx * codeA * f, y, az - nz * f + tz * codeA * f,
-          bx - nx * f - tx * codeB * f, y, bz - nz * f - tz * codeB * f,
-        )
-        colors.push(cj.r, cj.g, cj.b, a, cj.r, cj.g, cj.b, a)
-        if (j > 0) {
-          const p = b + (j - 1) * 2
-          index.push(p, p + 1, p + 3, p, p + 3, p + 2)
-        }
-      }
-    }
-
+  private buildSea(): void {
+    const edges: ShoreEdge[] = []
+    let far = 0
     for (const c of this.cells) {
       if (!c.rim) continue
+      far = Math.max(far, Math.hypot(c.x, c.z) + HEX_R)
       for (let k = 0; k < 6; k++) {
-        if (!water(c.gx + NB[k]![0], c.gz + NB[k]![1])) continue
-        const [nx, nz] = hexNormal(k)
+        if (this.byKey.has(key(c.gx + NB[k]![0], c.gz + NB[k]![1]))) continue
         const [ax, az] = hexVertex(k)
         const [bx, bz] = hexVertex(k + 1)
-        curtain(
-          c, nx, nz,
-          c.x + ax, c.z + az, c.x + bx, c.z + bz,
-          endCode(c, NB[(k + 5) % 6]![0], NB[(k + 5) % 6]![1], NB[k]![0], NB[k]![1]),
-          endCode(c, NB[(k + 1) % 6]![0], NB[(k + 1) % 6]![1], NB[k]![0], NB[k]![1]),
-        )
+        edges.push({ ax: c.x + ax, az: c.z + az, bx: c.x + bx, bz: c.z + bz, beach: c.beach })
       }
     }
-
-    const geo = new BufferGeometry()
-    geo.setAttribute('position', new BufferAttribute(new Float32Array(verts), 3))
-    geo.setAttribute('color', new BufferAttribute(new Float32Array(colors), 4))
-    geo.setIndex(index)
-    const mat = new MeshBasicMaterial({
-      vertexColors: true,
-      transparent: true,
-      depthWrite: false,
-      side: DoubleSide,
-      forceSinglePass: true,
-    })
-    this.unlit.push(mat)
-    const mesh = new Mesh(geo, mat)
-    mesh.renderOrder = -2
-    this.group.add(mesh)
+    const span = far + SEA_MARGIN
+    const field = shoreField(edges, span, (x, z) => this.isLand(x, z))
+    this.group.add(seaMesh(shoreTexture(field), span))
   }
-
-  private buildRipple(): void {
-    const RINGS = [
-      { off: -0.055, alpha: 0 },
-      { off: 0, alpha: 1 },
-      { off: 0.055, alpha: 0 },
-    ] as const
-    const verts = new Float32Array(HULL_BINS * RINGS.length * 3)
-    const colors = new Float32Array(HULL_BINS * RINGS.length * 4)
-    const foam = PALETTE.foam
-    for (let i = 0; i < HULL_BINS; i++) {
-      const a = (i / HULL_BINS) * Math.PI * 2
-      const cx = Math.cos(a)
-      const cz = Math.sin(a)
-      const swell = valueNoise(cx * 2.2 + 30, cz * 2.2 + 30, this.seed + 7)
-      const r = this.hull[i]! + (0.46 + 0.28 * swell) * TILE
-      const lit = 0.5 + 0.5 * (cx * SUN_HX + cz * SUN_HZ)
-      const brk = valueNoise(cx * 3.2 + 60, cz * 3.2 + 60, this.seed + 11)
-      const amp = Math.min(1, (0.4 + 0.6 * lit) * (0.2 + 1.1 * brk)) * 0.34
-      RINGS.forEach((ring, k) => {
-        const v = (k * HULL_BINS + i) * 3
-        const d = r + ring.off * TILE
-        verts[v] = cx * d
-        verts[v + 1] = 0.012
-        verts[v + 2] = cz * d
-        const q = (k * HULL_BINS + i) * 4
-        colors[q] = foam.r
-        colors[q + 1] = foam.g
-        colors[q + 2] = foam.b
-        colors[q + 3] = ring.alpha * amp
-      })
-    }
-    const index = new Uint16Array((RINGS.length - 1) * HULL_BINS * 6)
-    let t = 0
-    for (let k = 0; k < RINGS.length - 1; k++) {
-      for (let i = 0; i < HULL_BINS; i++) {
-        const j = (i + 1) % HULL_BINS
-        const a0 = k * HULL_BINS + i
-        const a1 = k * HULL_BINS + j
-        const b0 = a0 + HULL_BINS
-        const b1 = a1 + HULL_BINS
-        index[t++] = a0
-        index[t++] = b1
-        index[t++] = b0
-        index[t++] = a0
-        index[t++] = a1
-        index[t++] = b1
-      }
-    }
-    const geo = new BufferGeometry()
-    geo.setAttribute('position', new BufferAttribute(verts, 3))
-    geo.setAttribute('color', new BufferAttribute(colors, 4))
-    geo.setIndex(new BufferAttribute(index, 1))
-    this.rippleGeo = geo
-  }
-  private rippleGeo: BufferGeometry | null = null
-
-  private buildWaterline(): void {
-    const W = 0.2
-    const line = PALETTE.foamLine.clone().multiplyScalar(1.6)
-    const verts: number[] = []
-    const colors: number[] = []
-    const index: number[] = []
-    const water = (gx: number, gz: number): boolean => !this.byKey.has(key(gx, gz))
-
-    const ampAt = (x: number, z: number, nx: number, nz: number): number => {
-      const lit = 0.5 + 0.5 * (nx * SUN_HX + nz * SUN_HZ)
-      const brk = valueNoise(x * 0.55 + 40, z * 0.55 + 40, this.seed + 23)
-      return (0.9 + 0.1 * lit) * (0.88 + 0.12 * brk)
-    }
-
-    const strip = (
-      ix0: number, iz0: number, ix1: number, iz1: number,
-      nx: number, nz: number,
-    ): void => {
-      const b = verts.length / 3
-      const pts = [
-        [ix0, iz0], [ix1, iz1],
-        [ix1 + nx * W, iz1 + nz * W], [ix0 + nx * W, iz0 + nz * W],
-      ] as const
-      pts.forEach(([x, z], k) => {
-        verts.push(x, 0.02, z)
-        const a = ampAt(x, z, nx, nz) * (k < 2 ? 1 : 0.45)
-        colors.push(line.r, line.g, line.b, a)
-      })
-      index.push(b, b + 2, b + 1, b, b + 3, b + 2)
-    }
-
-    const JOIN = W * 0.6
-    for (const c of this.cells) {
-      if (!c.rim) continue
-      for (let k = 0; k < 6; k++) {
-        if (!water(c.gx + NB[k]![0], c.gz + NB[k]![1])) continue
-        const [nx, nz] = hexNormal(k)
-        const [ax, az] = hexVertex(k)
-        const [bx, bz] = hexVertex(k + 1)
-        const ex = bx - ax
-        const ez = bz - az
-        const el = Math.hypot(ex, ez) || 1
-        strip(
-          c.x + ax - (ex / el) * JOIN,
-          c.z + az - (ez / el) * JOIN,
-          c.x + bx + (ex / el) * JOIN,
-          c.z + bz + (ez / el) * JOIN,
-          nx,
-          nz,
-        )
-      }
-    }
-
-    const geo = new BufferGeometry()
-    geo.setAttribute('position', new BufferAttribute(new Float32Array(verts), 3))
-    geo.setAttribute('color', new BufferAttribute(new Float32Array(colors), 4))
-    geo.setIndex(index)
-    const mat = new MeshBasicMaterial({
-      vertexColors: true,
-      transparent: true,
-      depthWrite: false,
-      side: DoubleSide,
-      forceSinglePass: true,
-    })
-    this.unlit.push(mat)
-    const both = this.rippleGeo ? mergeGeometries([this.rippleGeo, geo]) : null
-    this.rippleGeo?.dispose()
-    this.rippleGeo = null
-    this.group.add(new Mesh(both ?? geo, mat))
-  }
-
-  private buildWater(): void {
-    const SPAN = 1600
-    let maxEdge = 0
-    for (let i = 0; i < HULL_BINS; i++) maxEdge = Math.max(maxEdge, this.hull[i]!)
-    const span = maxEdge + 3.2 * TILE
-    const shoreDist = (x: number, z: number): number =>
-      (Math.sqrt(x * x + z * z) - this.hullAt(fastAtan2(z, x))) / TILE
-    const SHADE_H = 1.55
-    const SHADE_X = (-SUN_DIR.x / SUN_DIR.y) * SHADE_H
-    const SHADE_Z = (-SUN_DIR.z / SUN_DIR.y) * SHADE_H
-    const tex = rampTexture(256, 256, (u, v, out) => {
-      const x = (u - 0.5) * 2 * span
-      const z = -(v - 0.5) * 2 * span
-      const d = shoreDist(x, z)
-      out.copy(PALETTE.water).lerp(PALETTE.waterDeep, smoothstep(1.2, 3.0, d) * 0.7)
-      out.lerp(PALETTE.waterShallow, smoothstep(4.2, 0.1, d) ** 1.4 * 0.85)
-      if (d < 2.2) {
-        const rr = Math.sqrt(x * x + z * z) + 1e-6
-        const away = 0.5 - 0.5 * ((x * SUN_HX + z * SUN_HZ) / rr)
-        const prof = this.shadowAt(fastAtan2(z, x))
-        const reach = 0.25 + 0.8 * prof
-        out.multiplyScalar(1 - smoothstep(reach, -0.1, d) * (0.06 + 0.3 * away) * (0.3 + 0.7 * prof))
-        const shade =
-          smoothstep(0.4, -0.3, shoreDist(x - SHADE_X, z - SHADE_Z)) * smoothstep(2.2, 0.3, d)
-        out.multiplyScalar(1 - shade * 0.2)
-      }
-      return 0.3 + smoothstep(0.7, 11, d) * 0.7
-    })
-    const k = SPAN / span
-    tex.repeat.set(k, k)
-    tex.offset.set((1 - k) / 2, (1 - k) / 2)
-
-    const disc = new CircleGeometry(SPAN, 64)
-
-    const bedMat = new MeshBasicMaterial({ map: tex, depthWrite: true })
-    this.addCaustics(bedMat, span)
-    this.unlit.push(bedMat)
-    const bed = new Mesh(disc, bedMat)
-    bed.rotation.x = -Math.PI / 2
-    bed.position.y = BED_Y
-    bed.renderOrder = -3
-
-    const surfaceMat = new MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false })
-    this.unlit.push(surfaceMat)
-    const surface = new Mesh(disc, surfaceMat)
-    surface.rotation.x = -Math.PI / 2
-    surface.renderOrder = -1
-
-    this.group.add(bed, surface)
-  }
-
-  private addCaustics(mat: MeshBasicMaterial, span: number): void {
-    const uTime = { value: 0 }
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uCausticTime = uTime
-      shader.uniforms.uCausticSpan = { value: span }
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          '#include <common>\nuniform float uCausticTime;\nuniform float uCausticSpan;',
-        )
-        .replace(
-          '#include <map_fragment>',
-          [
-            '#include <map_fragment>',
-            'float causticMask = 1.0 - smoothstep(0.305, 0.335, sampledDiffuseColor.a);',
-            'if (causticMask > 0.001) {',
-            '  vec2 p = (vMapUv - 0.5) * uCausticSpan * 4.2;',
-            '  float t = uCausticTime * 0.45;',
-            '  vec2 q = p + 0.55 * vec2(sin(p.y * 0.9 + t), cos(p.x * 0.8 - t * 1.1));',
-            '  float s = abs(sin(q.x * 1.6 + t) + sin(q.y * 1.8 - t * 0.8) + sin((q.x + q.y) * 1.2 + t * 0.6));',
-            '  float c = pow(1.0 - clamp(s * 0.9, 0.0, 1.0), 6.0);',
-            '  diffuseColor.rgb *= 1.0 + c * 0.2 * causticMask;',
-            '}',
-          ].join('\n'),
-        )
-    }
-    this.causticTime = uTime
-  }
-  private causticTime: { value: number } | null = null
 
   tickWater(t: number): void {
-    if (this.causticTime) this.causticTime.value = t % 1000
+    SEA.uTime.value = t % 3600
   }
 
   private buildHorizons(): void {
@@ -1110,22 +686,27 @@ export class Island {
       const cz = Math.cos(az) * R
       const dirX = Math.cos(az)
       const dirZ = -Math.sin(az)
-      for (let i = 0; i < 6; i++) {
-        const t = (i - 2.5) * 7.5
-        const h = 1.6 + Math.sin(i * 2.1) * 0.9 + (i % 2) * 0.7
+      const hills: [number, number, number, number][] = [
+        [-21, 6.5, 1.6, 0.3],
+        [-13, 8, 3.1, 1.1],
+        [-4.5, 7, 4.6, 2.4],
+        [3.5, 9, 2.7, 0.7],
+        [13, 7.5, 3.6, 1.9],
+        [21, 6, 1.5, 2.9],
+      ]
+      for (const [t, wide, high, turn] of hills)
         put(
-          new BoxGeometry(9, h, 3.2).rotateY(az + Math.sin(i * 3.7) * 0.2),
+          new IcosahedronGeometry(1, 1).rotateY(turn).scale(wide, high, 3.6).rotateY(az),
           hazeFar,
           cx + dirX * t,
-          h / 2 - 0.3,
+          -0.2,
           cz + dirZ * t,
         )
-      }
     }
 
     const geo = mergeGeometries(parts)
     if (!geo) return
-    const mat = new MeshBasicMaterial({ vertexColors: true, fog: false })
+    const mat = distantMaterial()
     this.unlit.push(mat)
     const mesh = new Mesh(geo, mat)
     mesh.renderOrder = 0
@@ -1247,7 +828,7 @@ export class Island {
 
     const geo = mergeGeometries(parts)
     if (geo) {
-      const mat = new MeshBasicMaterial({ vertexColors: true, fog: false })
+      const mat = distantMaterial()
       this.unlit.push(mat)
       this.neighborMesh = new Mesh(geo, mat)
       this.neighborMesh.renderOrder = 0
@@ -1313,7 +894,7 @@ export class Island {
     put(new CylinderGeometry(0.09, 0.12, 3.4, 5), warm, cx + 4.8, 1.7, cz + 3.4)
     const geo = mergeGeometries(parts)
     if (!geo) return
-    const mat = new MeshBasicMaterial({ vertexColors: true, fog: false })
+    const mat = distantMaterial()
     this.unlit.push(mat)
     this.outpostMesh = new Mesh(geo, mat)
     this.group.add(this.outpostMesh)
@@ -1618,7 +1199,7 @@ export class Island {
       d.scale.set(s, s * 0.8, s)
       d.updateMatrix()
       mesh.setMatrixAt(i, d.matrix)
-      mesh.setColorAt(i, tint(berry, i * 7, 0.1))
+      mesh.setColorAt(i, tint(berry, i * 7, 0.03))
       i++
     }
     mesh.instanceMatrix.needsUpdate = true
