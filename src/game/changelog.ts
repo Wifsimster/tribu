@@ -6,6 +6,14 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: '3.74.0',
+    title: 'Le vent se lève',
+    items: [
+      "Les arbres ploient sous le vent, leurs ombres aussi, et davantage quand le temps se gâte. Les rafales traversent l'île d'un bosquet à l'autre.",
+      "Vues de près, les tuiles du sol ont une arête taillée qui prend la lumière.",
+    ],
+  },
+  {
     version: '3.73.0',
     title: 'Une vraie mer autour de ton île',
     items: [
