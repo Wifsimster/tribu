@@ -14,8 +14,9 @@ import {
 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { PALETTE } from './palette'
+import { floatHull } from './engine/water'
 import { loadModels } from './models'
-import { VEHICLE_SCALE, headingYaw, vehicleGeometry } from './vehicles'
+import { BOAT_DRAFT, VEHICLE_SCALE, headingYaw, vehicleGeometry } from './vehicles'
 
 type State = 'away' | 'sailingIn' | 'docked' | 'sailingOut'
 
@@ -178,6 +179,7 @@ export class Caravan {
   }
 
   update(dt: number, time: number, hasSail: boolean): void {
+    floatHull(0, this.group, this.hull, BOAT_DRAFT.merchant)
     if (this.state === 'away') return
     this.sail.visible = hasSail
 
@@ -201,7 +203,7 @@ export class Caravan {
     }
 
     const drive = this.state === 'docked' ? 0.5 : 1
-    this.group.position.y = Math.sin(time * 1.7) * 0.05 * drive
+    this.group.position.y = Math.sin(time * 1.7) * 0.05 * drive - BOAT_DRAFT.merchant
     this.group.rotation.z = Math.sin(time * 1.3) * 0.035 * drive
     this.group.rotation.x = Math.sin(time * 2.1) * 0.02 * drive
 

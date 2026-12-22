@@ -1,7 +1,6 @@
 import {
   ACESFilmicToneMapping,
   AdditiveBlending,
-  BackSide,
   BufferAttribute,
   BufferGeometry,
   ConeGeometry,
@@ -17,28 +16,25 @@ import {
   HemisphereLight,
   Mesh,
   MeshBasicMaterial,
-  MultiplyBlending,
   PCFShadowMap,
-  RepeatWrapping,
   PerspectiveCamera,
   PlaneGeometry,
   Scene,
   Vector3,
   WebGLRenderer,
 } from 'three'
-import type { DataTexture } from 'three'
-import type { PhotoFx } from './photo'
+import { AIR, skyMesh } from './engine/atmosphere'
+import { CloudDeck } from './engine/clouds'
+import { SEA } from './engine/water'
+import { Pipeline } from './engine/pipeline'
+import { installToonRamp } from './engine/toon'
+import { Governor, TIERS, firstTier, tierNamed } from './engine/quality'
+import { untone } from './engine/tone'
 import { ORBIT, zoomMin } from './orbit'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { AGES } from '../game/content'
 import { ISLAND_RADIUS } from './island'
-import { AGE_HAZE_MIX, AGE_SKY_MIX, LIGHT, PALETTE, SUN_DIR, rampTexture, smoothstep } from './palette'
-
-function targetPixelRatio(): number {
-  const dpr = window.devicePixelRatio || 1
-  const coarse = window.matchMedia('(pointer: coarse)').matches
-  return Math.min(dpr, coarse ? 1.75 : 2)
-}
+import { AGE_HAZE_MIX, AGE_SKY_MIX, LIGHT, NIGHT, PALETTE, SUN_DIR, rampTexture, smoothstep } from './palette'
 
 const FOV = 27
 const PHOTO_FOV = 13
@@ -46,19 +42,21 @@ const PHOTO_POLAR = Math.PI * 0.27
 const PHOTO_POLAR_PORTRAIT = Math.PI * 0.2
 const PHOTO_FILL_WIDTH = 0.94
 
-const STAR_H = 130
-const STAR_Y = -14
-const STAR_TEX_W = 256
+const SHADOW_MARGIN = 3
+const DUSK_END = -0.06
+const FOG_NEAR = 1.16
+const FOG_FAR = 2.05
+const FOG_SPAN = 30
+
 const BASE_ZOOM = ORBIT.baseZoom
 const FILL_WIDTH = 0.76
 const FILL_HEIGHT = 0.5
 
 const NOON_AZ = Math.atan2(SUN_DIR.x, SUN_DIR.z)
 const ARC = 1.45
-const tmpDir = new Vector3()
-const tmpHorizon = new Vector3()
 const tmpRim = new Vector3()
 const tmpUp = new Vector3()
+const tmpGlint = new Color()
 
 function skyPart(source: BufferGeometry, color: Color, x = 0, y = 0, z = 0): BufferGeometry {
   const geo = source.index ? source : source.toNonIndexed()
@@ -78,6 +76,10 @@ const NIGHT_SKY = new Color('#16283f')
 const NIGHT_HAZE = new Color('#1c3247')
 const SUN_DAY = LIGHT.sunDay
 const SUN_LOW = new Color('#ffb36b')
+const DUSK_HAZE = new Color('#ffad70')
+const DUSK_AIR = new Color('#ffd3b0')
+const CLOUD_FAIR = new Color('#f6fbff')
+const CLOUD_STORM = new Color('#8d99a6')
 const STORM_SKY = new Color('#8d9eab')
 const STORM_HAZE = new Color('#b9c4cb')
 
@@ -88,8 +90,8 @@ export class Stage {
   readonly sun: DirectionalLight
   private readonly fog: Fog
   private readonly hemi: HemisphereLight
-  private readonly vignette: Mesh
-  private sky: DataTexture
+  private readonly pipeline: Pipeline
+  private readonly governor: Governor
 
   islandRadius = ISLAND_RADIUS
 
@@ -99,23 +101,25 @@ export class Stage {
   readonly target = new Vector3(0, 1, 0)
 
   constructor(canvas: HTMLCanvasElement) {
+    installToonRamp()
     this.renderer = new WebGLRenderer({
       canvas,
-      antialias: !window.matchMedia('(pointer: coarse)').matches,
+      antialias: false,
       powerPreference: 'high-performance',
       stencil: false,
     })
-    this.renderer.setPixelRatio(targetPixelRatio())
+    this.renderer.info.autoReset = false
+    const forced = tierNamed(new URLSearchParams(window.location.search).get('q'))
+    this.governor = new Governor(forced ?? firstTier(window.matchMedia('(pointer: coarse)').matches), forced !== null)
     this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.autoUpdate = false
     this.renderer.shadowMap.type = PCFShadowMap
     this.renderer.toneMapping = ACESFilmicToneMapping
     this.renderer.toneMappingExposure = LIGHT.exposure
 
     this.scene = new Scene()
     const age = AGES[0]!
-    this.sky = this.paintSky(age.sky)
-    this.scene.background = this.sky
-    this.fog = new Fog(this.hazeFor(age.fog), 100, 260)
+    this.fog = new Fog(untone(this.hazeFor(age.fog)), 100, 260)
     this.scene.fog = this.fog
 
     this.camera = new PerspectiveCamera(FOV, 1, 8, 2600)
@@ -126,220 +130,16 @@ export class Stage {
     this.sun = new DirectionalLight(SUN_DAY, LIGHT.sunIntensity)
     this.sun.position.set(SUN_DIR.x, SUN_DIR.y, SUN_DIR.z)
     this.sun.castShadow = true
-    this.sun.shadow.mapSize.set(1024, 1024)
-    this.sun.shadow.camera.left = -26
-    this.sun.shadow.camera.right = 26
-    this.sun.shadow.camera.top = 26
-    this.sun.shadow.camera.bottom = -26
-    this.sun.shadow.camera.near = 14
-    this.sun.shadow.camera.far = 130
-    this.sun.shadow.bias = -0.0009
-    this.sun.shadow.normalBias = 0.045
     this.scene.add(this.sun)
     this.scene.add(this.sun.target)
 
-    this.vignette = new Mesh(
-      new PlaneGeometry(1, 1),
-      new MeshBasicMaterial({
-        map: rampTexture(96, 96, (u, v, out) => {
-          const k =
-            smoothstep(0.42, 1.3, Math.hypot(u - 0.5, v - 0.5) * 2) + smoothstep(0.45, 0, v) * 0.35
-          out.setRGB(1 - k * 0.2, 1 - k * 0.15, 1 - k * 0.12)
-          return 1
-        }),
-        transparent: true,
-        blending: MultiplyBlending,
-        premultipliedAlpha: true,
-        depthTest: false,
-        depthWrite: false,
-        fog: false,
-        toneMapped: false,
-      }),
-    )
-    this.vignette.position.z = -20
-    this.vignette.renderOrder = 999
-    this.camera.add(this.vignette)
     this.scene.add(this.camera)
+    this.pipeline = new Pipeline(this.renderer, this.scene, this.camera, TIERS[this.governor.current]!)
+    this.applyTier()
 
-    const glowMat = new MeshBasicMaterial({
-      map: rampTexture(64, 64, (u, v, out) => {
-        const d = Math.hypot(u - 0.5, v - 0.5) * 2
-        out.set('#ff9a4a')
-        return Math.pow(Math.max(0, 1 - d), 2.2)
-      }),
-      transparent: true,
-      blending: AdditiveBlending,
-      depthWrite: false,
-      fog: false,
-      toneMapped: false,
-      opacity: 0,
-    })
-    this.sunGlow = new Mesh(new PlaneGeometry(72, 72), glowMat)
-    const discMat = new MeshBasicMaterial({
-      map: rampTexture(48, 48, (u, v, out) => {
-        const d = Math.hypot(u - 0.5, v - 0.5) * 2
-        out.set('#fff3d2')
-        return Math.pow(Math.max(0, 1 - d), 0.55)
-      }),
-      transparent: true,
-      blending: AdditiveBlending,
-      depthWrite: false,
-      fog: false,
-      toneMapped: false,
-      opacity: 0,
-    })
-    this.sunDisc = new Mesh(new PlaneGeometry(13, 13), discMat)
-    this.sunDisc.position.z = 1
-    this.sunGlow.add(this.sunDisc)
-    glowMat.depthTest = false
-    discMat.depthTest = false
-    this.sunGlow.renderOrder = 990
-    this.camera.add(this.sunGlow)
+    this.scene.add(skyMesh())
 
-    const moonGlowMat = new MeshBasicMaterial({
-      map: rampTexture(64, 64, (u, v, out) => {
-        const d = Math.hypot(u - 0.5, v - 0.5) * 2
-        out.set('#9fc2e8')
-        return Math.pow(Math.max(0, 1 - d), 2.4)
-      }),
-      transparent: true,
-      blending: AdditiveBlending,
-      depthWrite: false,
-      depthTest: false,
-      fog: false,
-      toneMapped: false,
-      opacity: 0,
-    })
-    this.moonGlow = new Mesh(new PlaneGeometry(52, 52), moonGlowMat)
-    const moonDiscMat = new MeshBasicMaterial({
-      map: rampTexture(48, 48, (u, v, out) => {
-        const d = Math.hypot(u - 0.5, v - 0.5) * 2
-        const m1 = Math.hypot(u - 0.38, v - 0.42) * 3.2
-        const m2 = Math.hypot(u - 0.6, v - 0.62) * 4.2
-        const shade = 1 - 0.16 * Math.max(0, 1 - m1) - 0.12 * Math.max(0, 1 - m2)
-        out.set('#eef4ff').multiplyScalar(shade)
-        return Math.pow(Math.max(0, 1 - d), 0.5)
-      }),
-      transparent: true,
-      blending: AdditiveBlending,
-      depthWrite: false,
-      depthTest: false,
-      fog: false,
-      toneMapped: false,
-      opacity: 0,
-    })
-    this.moonDisc = new Mesh(new PlaneGeometry(9, 9), moonDiscMat)
-    this.moonDisc.position.z = 1
-    this.moonGlow.add(this.moonDisc)
-    this.moonGlow.renderOrder = 989
-    this.camera.add(this.moonGlow)
-
-    const glintHash = (n: number): number => {
-      const s = Math.sin(n) * 43758.5453
-      return s - Math.floor(s)
-    }
-    const glintMat = new MeshBasicMaterial({
-      map: rampTexture(96, 256, (u, v, out) => {
-        const across = Math.pow(Math.max(0, 1 - Math.abs(u - 0.5) * 2), 2.6)
-        const along = smoothstep(0, 0.18, v) * (1 - smoothstep(0.6, 1, v))
-        const cell = Math.floor(u * 24) * 57.3 + Math.floor(v * 90) * 131.7
-        const sparkle = 0.45 + 0.55 * glintHash(cell)
-        out.set('#ffffff')
-        return across * along * sparkle
-      }),
-      transparent: true,
-      blending: AdditiveBlending,
-      depthWrite: false,
-      toneMapped: false,
-      opacity: 0,
-    })
-    this.glint = new Mesh(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), glintMat)
-    this.glint.position.y = 0.06
-    this.glint.renderOrder = 2
-    this.scene.add(this.glint)
-
-    const waveMat = new MeshBasicMaterial({
-      map: rampTexture(64, 16, (u, v, out) => {
-        const across = Math.pow(Math.max(0, 1 - Math.abs(v - 0.5) * 2), 1.8)
-        const along = Math.sin(Math.min(1, Math.max(0, u)) * Math.PI)
-        out.set('#dff2f6')
-        return across * along
-      }),
-      transparent: true,
-      blending: AdditiveBlending,
-      depthWrite: false,
-      toneMapped: false,
-      opacity: 0.11,
-    })
-    this.waves = new InstancedMesh(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), waveMat, 14)
-    this.waves.frustumCulled = false
-    for (let i = 0; i < 14; i++) {
-      const h = (n: number) => {
-        const s = Math.sin(i * 43.7 + n * 91.1) * 43758.5453
-        return s - Math.floor(s)
-      }
-      const r = 27 + h(1) * 65
-      const a = h(2) * Math.PI * 2
-      this.waveState.push({
-        x: Math.cos(a) * r,
-        z: Math.sin(a) * r,
-        len: 3 + h(3) * 4,
-        rot: h(4) * 0.6 - 0.3,
-        t: h(5) * 1,
-        life: 5 + h(6) * 5,
-      })
-    }
-    this.scene.add(this.waves)
-
-    const starHash = (n: number): number => {
-      const s = Math.sin(n) * 43758.5453
-      return s - Math.floor(s)
-    }
-    const starMat = new MeshBasicMaterial({
-      map: rampTexture(STAR_TEX_W, STAR_TEX_W, (u, v, out) => {
-        const cells = 22
-        const cx = Math.floor(u * cells)
-        const cy = Math.floor(v * cells)
-        const h = starHash(cx * 57.31 + cy * 131.7)
-        out.set('#dfe8ff')
-        if (h > 0.16) return 0
-        const sx = (cx + 0.2 + 0.6 * starHash(cx * 91.7 + cy * 17.3)) / cells
-        const sy = (cy + 0.2 + 0.6 * starHash(cx * 41.9 + cy * 73.1)) / cells
-        const d = Math.hypot(u - sx, v - sy) * STAR_TEX_W
-        const bright = 0.55 + 0.45 * starHash(cx * 13.7 + cy * 219.4)
-        return bright * Math.pow(Math.max(0, 1 - d / 2.6), 1.4) * smoothstep(0.52, 0.78, v)
-      }),
-      transparent: true,
-      blending: AdditiveBlending,
-      depthWrite: false,
-      depthTest: false,
-      fog: false,
-      toneMapped: false,
-      opacity: 0,
-    })
-    ;(starMat.map as DataTexture).wrapS = RepeatWrapping
-    ;(starMat.map as DataTexture).repeat.set(7, 1)
-    starMat.side = BackSide
-    starMat.depthWrite = false
-    this.stars = new Mesh(new CylinderGeometry(320, 320, STAR_H, 48, 1, true), starMat)
-    this.scene.add(this.stars)
-
-    const puff = (r: number, sx: number, sy: number, sz: number, x: number, y: number, z: number) => {
-      const g = new IcosahedronGeometry(r, 0)
-      g.scale(sx, sy, sz)
-      g.translate(x, y, z)
-      return g
-    }
-    const cloudGeo = mergeGeometries([
-      puff(1.6, 1.4, 0.55, 1.0, 0, 0, 0),
-      puff(1.1, 1.2, 0.5, 0.9, 1.6, 0.15, 0.3),
-      puff(0.9, 1.1, 0.45, 0.9, -1.5, 0.1, -0.2),
-      puff(0.7, 1.0, 0.4, 0.8, 0.4, 0.45, -0.6),
-    ])!
-    const cloudMat = new MeshToonMaterial({ color: '#f6fbff', transparent: true, opacity: 0.62 })
-    this.clouds = new InstancedMesh(cloudGeo, cloudMat, 12)
-    this.clouds.castShadow = true
-    this.clouds.frustumCulled = false
+    this.clouds = new CloudDeck(12)
     for (let i = 0; i < 12; i++) {
       const h = (n: number) => {
         const s = Math.sin(i * 37.7 + n * 91.3) * 43758.5453
@@ -458,7 +258,6 @@ export class Stage {
   private shoreFires!: InstancedMesh
   private isletSmoke!: InstancedMesh
 
-  private auroraMesh: Mesh | null = null
   private auroraLife = 0
   private auroraDur = 0
 
@@ -538,43 +337,11 @@ export class Stage {
   }
 
   aurora(dur = 45): void {
-    if (!this.auroraMesh) {
-      const tex = rampTexture(96, 128, (u, v, out) => {
-        out.set('#63dfa6').lerp(new Color('#3fa8c9'), v * 0.8)
-        const band = smoothstep(0.12, 0.4, v) * (1 - smoothstep(0.6, 0.95, v))
-        const streaks = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(u * 44 + Math.sin(u * 13) * 3))
-        return band * streaks
-      })
-      tex.wrapS = RepeatWrapping
-      tex.repeat.set(3, 1)
-      const mat = new MeshBasicMaterial({
-        map: tex,
-        transparent: true,
-        blending: AdditiveBlending,
-        depthWrite: false,
-        depthTest: false,
-        side: BackSide,
-        fog: false,
-        toneMapped: false,
-        opacity: 0,
-      })
-      this.auroraMesh = new Mesh(new CylinderGeometry(298, 298, 120, 48, 1, true), mat)
-      this.auroraMesh.position.y = -55
-      this.scene.add(this.auroraMesh)
-    }
     this.auroraDur = dur
     this.auroraLife = dur
   }
 
-  private readonly sunGlow: Mesh
-  private readonly sunDisc: Mesh
-  private readonly moonGlow: Mesh
-  private readonly moonDisc: Mesh
-  private readonly glint: Mesh
-  private readonly waves: InstancedMesh
-  private readonly waveState: { x: number; z: number; len: number; rot: number; t: number; life: number }[] = []
-  private readonly stars: Mesh
-  private readonly clouds: InstancedMesh
+  private readonly clouds: CloudDeck
   private readonly cloudState: { x: number; y: number; z: number; s: number; v: number; rot: number; phase: 'in' | 'live' | 'out' | 'wait'; t: number; life: number; wait: number }[] = []
   private readonly cloudDummy = new Object3D()
 
@@ -696,15 +463,9 @@ export class Stage {
   }
 
   private tickAurora(dt: number): void {
-    if (!this.auroraMesh || this.auroraLife <= 0) return
-    this.auroraLife -= dt
-    const t = 1 - this.auroraLife / this.auroraDur
-    const mat = this.auroraMesh.material as MeshBasicMaterial
-    mat.opacity = 0.6 * Math.sin(Math.PI * Math.min(1, Math.max(0, t))) * (1 - this.lastDaylight)
-    this.auroraMesh.visible = mat.opacity > 0.01
-    this.auroraMesh.rotation.y += dt * 0.01
-    if (mat.map) mat.map.offset.x = Math.sin(this.skyTime * 0.11) * 0.2
-    if (this.auroraLife <= 0) this.auroraMesh.visible = false
+    this.auroraLife = Math.max(0, this.auroraLife - dt)
+    const t = this.auroraDur > 0 ? 1 - this.auroraLife / this.auroraDur : 1
+    AIR.uAurora.value = 0.8 * Math.sin(Math.PI * t) * (1 - this.lastDaylight)
   }
 
   driftSky(dt: number): void {
@@ -712,41 +473,9 @@ export class Stage {
     this.tickFarWorld(dt)
     this.tickAurora(dt)
     this.tickWeather(dt)
-    this.updateWaves(dt)
     this.driftClouds(dt)
     this.updateBirds(dt)
     this.updateRain(dt)
-  }
-
-  private updateWaves(dt: number): void {
-    const wx = 0.82
-    const wz = 0.44
-    const mat = this.waves.material as MeshBasicMaterial
-    mat.opacity = (0.07 + 0.1 * this.wCur.grey) * (0.45 + 0.55 * this.lastDaylight)
-    this.waves.visible = mat.opacity > 0.015
-    if (!this.waves.visible) return
-    for (let i = 0; i < this.waveState.length; i++) {
-      const w = this.waveState[i]!
-      w.t += dt / w.life
-      w.x += wx * 0.5 * dt
-      w.z += wz * 0.5 * dt
-      if (w.t >= 1) {
-        w.t = 0
-        const a = Math.random() * Math.PI * 2
-        const r = 27 + Math.random() * 65
-        w.x = Math.cos(a) * r
-        w.z = Math.sin(a) * r
-        w.len = 3 + Math.random() * 4
-        w.life = 5 + Math.random() * 5
-      }
-      const grow = Math.sin(w.t * Math.PI)
-      this.cloudDummy.position.set(w.x, 0.05, w.z)
-      this.cloudDummy.rotation.set(0, Math.atan2(wx, wz) + w.rot, 0)
-      this.cloudDummy.scale.set(w.len * (0.6 + grow * 0.4), 1, 0.5 + grow * 0.3)
-      this.cloudDummy.updateMatrix()
-      this.waves.setMatrixAt(i, this.cloudDummy.matrix)
-    }
-    this.waves.instanceMatrix.needsUpdate = true
   }
 
   private tickWeather(dt: number): void {
@@ -865,15 +594,24 @@ export class Stage {
     return n
   }
 
+  private hides(x: number, y: number, z: number): number {
+    const eye = this.camera.position
+    const drop = eye.y - y
+    if (drop <= 0.5) return 0
+    const t = eye.y / drop
+    const r = Math.hypot(eye.x + (x - eye.x) * t, eye.z + (z - eye.z) * t)
+    return 1 - smoothstep(this.islandRadius * 1.3, this.islandRadius * 2, r)
+  }
+
   private driftClouds(dt: number): void {
     const wx = 0.82
     const wz = 0.44
     const dayFade = smoothstep(0.12, 0.55, this.lastDaylight)
-    const vis = Math.max(dayFade, this.wCur.grey * 0.4)
-    const mat = this.clouds.material as MeshToonMaterial
-    mat.opacity = 0.62 * vis
-    mat.color.set('#f6fbff').lerp(new Color('#8d99a6'), this.wCur.grey)
-    this.clouds.visible = vis > 0.03
+    const vis = 0.5 + 0.5 * dayFade
+    const mat = this.clouds.material
+    mat.opacity = 0.94 * vis
+    mat.color.copy(CLOUD_FAIR).lerp(CLOUD_STORM, this.wCur.grey).multiplyScalar(1.5)
+    mat.emissive.copy(this.fog.color).multiplyScalar(0.3)
     for (let i = 0; i < this.cloudState.length; i++) {
       const c = this.cloudState[i]!
       let grow = 0
@@ -929,26 +667,16 @@ export class Stage {
       this.cloudDummy.scale.set(s, s * 0.62, s)
       this.cloudDummy.updateMatrix()
       this.clouds.setMatrixAt(i, this.cloudDummy.matrix)
+      this.clouds.setFade(i, 1 - this.hides(c.x, c.y, c.z))
     }
     this.clouds.instanceMatrix.needsUpdate = true
   }
   private sunAz = 0
   private sunElev = 1
-  private dayU = 0.32
-  private glowBase = 0
-  private discBase = 0
-  private moonGlowBase = 0
-  private moonDiscBase = 0
-  private starsBase = 0
-
-  private paintSky(sky: number): DataTexture {
-    const top = PALETTE.sky.clone().lerp(new Color(sky), AGE_SKY_MIX)
-    const bottom = this.hazeFor(sky)
-    return rampTexture(2, 64, (_u, v, out) => {
-      out.copy(top).lerp(bottom, smoothstep(0.12, 1, v))
-      return 1
-    })
-  }
+  private moonAz = 0
+  private sunSeen = 0
+  private sunHaze = 0
+  private moonSeen = 0
 
   private hazeFor(fog: number): Color {
     return PALETTE.haze.clone().lerp(new Color(fog), AGE_HAZE_MIX)
@@ -961,15 +689,13 @@ export class Stage {
 
   private ageId = 0
   private lastDaylight = -1
-  private lastWarmth = -1
-  private lastStorm = -1
 
   setDaylight(u: number): number {
     const age = AGES[this.ageId]!
     const elev = Math.sin(u * Math.PI * 2)
     const az = NOON_AZ - ARC * Math.cos(u * Math.PI * 2) ** 2
 
-    const k = smoothstep(-0.06, 0.2, elev) * this.eclipseK
+    const k = smoothstep(DUSK_END, 0.2, elev) * this.eclipseK
     const w = (1 - smoothstep(0.05, 0.42, elev)) * k
 
     const r = 52
@@ -982,61 +708,91 @@ export class Stage {
 
     this.sunAz = az
     this.sunElev = elev
-    this.dayU = u
-    const glowA = smoothstep(-0.14, 0.02, elev) * (1 - smoothstep(0.16, 0.42, elev))
-    const discA = smoothstep(-0.03, 0.05, elev) * (1 - smoothstep(0.28, 0.5, elev))
-    this.glowBase = glowA * 0.5 * (1 - this.wCur.grey * 0.8)
-    this.discBase = discA
-    ;(this.sunDisc.material as MeshBasicMaterial).color
-      .set('#fff3d2')
-      .lerp(SUN_LOW, 1 - smoothstep(0.02, 0.35, elev))
-
+    const clear = 1 - this.wCur.grey * 0.8
+    this.sunSeen = smoothstep(-0.05, 0.02, elev) * (1 - smoothstep(0.3, 0.5, elev)) * clear
+    this.sunHaze = smoothstep(-0.16, 0.02, elev) * (1 - smoothstep(0.2, 0.5, elev)) * clear
     const moonElev = -elev
-    this.moonDiscBase = smoothstep(-0.03, 0.1, moonElev) * 0.95
-    this.moonGlowBase = smoothstep(0.0, 0.2, moonElev) * 0.3
-    this.starsBase = (1 - k) * 0.95
+    this.moonSeen = smoothstep(-0.03, 0.1, moonElev) * clear
+    AIR.uStars.value = (1 - k) * clear
+    AIR.uSunTint.value.copy(SUN_DAY).lerp(SUN_LOW, 1 - smoothstep(0.02, 0.35, elev))
     this.sun.color.copy(SUN_DAY).lerp(SUN_LOW, w)
     this.sun.intensity = LIGHT.sunIntensity * k * this.wCur.sun
-    this.sun.castShadow = k > 0.02
-    this.hemi.intensity = (0.16 + LIGHT.hemiDay * k) * (0.82 + 0.18 * this.wCur.sun)
+    const phase = u >= 0.5 ? (u - 0.5) * 2 : 0
+    this.moonAz = NOON_AZ - ARC - 0.3 + phase * 0.6
+    const night = elev < DUSK_END
+    const moon = night ? smoothstep(-DUSK_END, 0.3, moonElev) : 0
+    if (night) {
+      this.sun.position.set(Math.sin(this.moonAz) * 44, 26 + moonElev * 20, Math.cos(this.moonAz) * 44)
+      this.sun.color.copy(NIGHT.moon)
+      this.sun.intensity = NIGHT.moonIntensity * moon * (0.45 + 0.55 * this.wCur.sun)
+    }
+    this.sun.castShadow = this.sun.intensity > 0.03
+    this.hemi.color.copy(NIGHT.hemiSky).lerp(LIGHT.hemiSky, k).lerp(DUSK_AIR, w * 0.55)
+    this.hemi.groundColor.copy(NIGHT.hemiGround).lerp(LIGHT.hemiGround, k)
+    this.hemi.intensity = (NIGHT.hemiIntensity * (1 - k) + (0.16 + LIGHT.hemiDay + 0.1 * w) * k) * (0.82 + 0.18 * this.wCur.sun)
+    this.pipeline.look.night = 1 - k
+    this.pipeline.look.bloom = 0.55 - 0.2 * k
+    this.pipeline.look.warmth = w
 
     const storm = smoothstep(0.25, 0.85, this.wCur.grey) * 0.6
     const haze = this.hazeFor(age.fog).lerp(STORM_HAZE, storm).lerp(NIGHT_HAZE, 1 - k)
-    this.fog.color.copy(haze)
 
-    if (
-      Math.abs(k - this.lastDaylight) > 0.02 ||
-      Math.abs(w - this.lastWarmth) > 0.02 ||
-      Math.abs(storm - this.lastStorm) > 0.02
-    ) {
-      this.lastDaylight = k
-      this.lastWarmth = w
-      this.lastStorm = storm
-      this.sky.dispose()
-      const top = PALETTE.sky
-        .clone()
+    this.lastDaylight = k
+    untone(
+      AIR.uSkyTop.value
+        .copy(PALETTE.sky)
         .lerp(new Color(age.sky), AGE_SKY_MIX)
         .lerp(STORM_SKY, storm)
-        .lerp(NIGHT_SKY, 1 - k)
-      const bottom = haze.clone().lerp(SUN_LOW, w * 0.62)
-      this.sky = rampTexture(2, 64, (_u, v, out) => {
-      out.copy(top).lerp(bottom, smoothstep(0.12, 1, v))
-        return 1
-      })
-      this.scene.background = this.sky
-    }
+        .lerp(NIGHT_SKY, 1 - k),
+    )
+    untone(AIR.uSkyHaze.value.copy(haze).lerp(DUSK_HAZE, w * 0.86))
+    this.fog.color.copy(AIR.uSkyHaze.value)
+    AIR.uSunDir.value.copy(this.sun.position)
+    if (night) AIR.uSunDir.value.y *= 0.5
+    AIR.uSunDir.value.normalize()
+    AIR.uSunPower.value = night ? 0.75 * moon : k * this.wCur.sun
+    SEA.uStorm.value = this.wCur.grey
+    SEA.uGlint.value
+      .copy(this.sun.color)
+      .multiply(night ? this.sun.color : tmpGlint.copy(this.sun.color).multiply(this.sun.color))
+      .multiplyScalar(night ? 0.8 * moon * clear : (1.4 + 2 * w) * k * this.wCur.sun)
     return k
   }
 
   resize(): void {
     const w = window.innerWidth
     const h = window.innerHeight
-    this.renderer.setPixelRatio(targetPixelRatio())
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.pipeline.tier.maxDpr))
     this.renderer.setSize(w, h, true)
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
-    this.fitVignette()
-    this.photoFx?.resize()
+    this.pipeline.resize()
+  }
+
+  private applyTier(): void {
+    const tier = TIERS[this.governor.current]!
+    const shadow = this.sun.shadow
+    if (shadow.mapSize.x !== tier.shadowSize) {
+      shadow.mapSize.set(tier.shadowSize, tier.shadowSize)
+      shadow.map?.dispose()
+      shadow.map = null
+    }
+    this.pipeline.setQuality(tier)
+  }
+
+  private fitShadow(): void {
+    const half = this.islandRadius + SHADOW_MARGIN
+    const c = this.sun.shadow.camera
+    const depth = this.sun.position.length()
+    const near = Math.max(1, depth - half - SHADOW_MARGIN)
+    if (Math.abs(c.right - half) < 0.01 && Math.abs(c.near - near) < 0.01) return
+    c.left = c.bottom = -half
+    c.right = c.top = half
+    c.near = near
+    c.far = depth + half + SHADOW_MARGIN
+    this.sun.shadow.normalBias = Math.min(0.1, (half / this.sun.shadow.mapSize.x) * 5)
+    this.sun.shadow.bias = -0.05 / (c.far - c.near)
+    c.updateProjectionMatrix()
   }
 
   private frameDistance(): number {
@@ -1073,16 +829,6 @@ export class Stage {
     this.camera.lookAt(tmpRim)
   }
 
-  private horizonNdc(): number {
-    this.camera.getWorldDirection(tmpDir)
-    tmpHorizon
-      .set(tmpDir.x, 0, tmpDir.z)
-      .normalize()
-      .multiplyScalar(1500)
-      .add(this.camera.position)
-    return tmpHorizon.project(this.camera).y
-  }
-
   get zoomMin(): number {
     return zoomMin(this.frameDistance(), this.islandRadius)
   }
@@ -1101,32 +847,36 @@ export class Stage {
     this.camera.lookAt(this.target)
     this.centerIsland()
 
-    const D = 30
-    let dAz = this.sunAz - (this.azimuth + Math.PI)
-    while (dAz > Math.PI) dAz -= Math.PI * 2
-    while (dAz < -Math.PI) dAz += Math.PI * 2
-    const halfH = Math.tan((this.camera.fov * Math.PI) / 360) * D
-    const halfW = halfH * this.camera.aspect
-    const gx = D * Math.tan(Math.max(-1.2, Math.min(1.2, dAz)))
-    const hz = Math.min(this.horizonNdc(), 0.95)
-    const gy = halfH * Math.min(hz + Math.max(0, this.sunElev) * 0.55, 0.92)
-    this.sunGlow.position.set(gx, gy, -D)
-    this.sunGlow.scale.setScalar((halfH * 1.7) / 72)
-    const edge = 1 - smoothstep(halfW * 1.1, halfW * 2.2, Math.abs(gx))
-    ;(this.sunGlow.material as MeshBasicMaterial).opacity = this.glowBase * edge
-    ;(this.sunDisc.material as MeshBasicMaterial).opacity = this.discBase * edge
-    this.sunGlow.visible = this.glowBase * edge > 0.01
+    const halfV = Math.tan((this.camera.fov * Math.PI) / 360)
+    const halfU = halfV * this.camera.aspect
+    const pitch = Math.PI / 2 - this.polar
+    this.fog.near = Math.max(d * FOG_NEAR, d + this.islandRadius * 0.55)
+    this.fog.far = Math.max(d * FOG_FAR, this.fog.near + FOG_SPAN)
+    this.pipeline.look.fogNear = this.fog.near
+    this.pipeline.look.fogFar = this.fog.far
+    SEA.uFogSpan.value.set(this.fog.near, this.fog.far)
+    const rise = Math.asin(Math.min(1, this.camera.position.y / this.fog.far))
+    const horizon = Math.tan(Math.min(1.2, pitch - rise)) / halfV
+    const aside = (az: number): number => {
+      let a = az - (this.azimuth + Math.PI)
+      while (a > Math.PI) a -= Math.PI * 2
+      while (a < -Math.PI) a += Math.PI * 2
+      return Math.tan(Math.max(-1.45, Math.min(1.45, -a))) / halfU
+    }
+    AIR.uHorizon.value = horizon
+    AIR.uLensHalf.value.set(halfU, halfV)
+    AIR.uTurn.value = this.azimuth
+    AIR.uAirTime.value = this.skyTime % 3600
+    const hz = Math.min(horizon, 0.95)
+    AIR.uSun.value.set(aside(this.sunAz), Math.min(hz + Math.max(-0.12, this.sunElev) * 0.75, 0.9), 0.085, this.sunSeen)
+    AIR.uSunGlow.value = this.sunHaze
+    const moonY = Math.min(hz + Math.max(0, -this.sunElev) * 0.42, 0.88)
+    AIR.uMoon.value.set(aside(this.moonAz), moonY, 0.066, this.moonSeen)
+    AIR.uMoonGlow.value = this.moonSeen
 
-    const nightPhase = this.dayU >= 0.5 ? (this.dayU - 0.5) * 2 : 0
-    const moonAzWorld = NOON_AZ - ARC - 0.3 + nightPhase * 0.6
-    const moonElev = Math.max(0, -this.sunElev)
-    let mAz = moonAzWorld - (this.azimuth + Math.PI)
-    while (mAz > Math.PI) mAz -= Math.PI * 2
-    while (mAz < -Math.PI) mAz += Math.PI * 2
-    const mx = D * Math.tan(Math.max(-1.2, Math.min(1.2, mAz)))
-    this.moonGlow.position.set(mx, halfH * Math.min(hz + moonElev * 0.42, 0.92), -D)
-    this.moonGlow.scale.setScalar((halfH * 0.8) / 52)
-    const mEdge = 1 - smoothstep(halfW * 1.1, halfW * 2.2, Math.abs(mx))
+    const D = 30
+    const halfH = halfV * D
+    const halfW = halfH * this.camera.aspect
     const sl = this.sleighMesh
     if (sl && this.sleighLife > 0) {
       const t = 1 - this.sleighLife / this.sleighDur
@@ -1141,44 +891,9 @@ export class Stage {
       sl.visible = false
     }
 
-    this.stars.position.y = STAR_Y
-    if (this.auroraMesh) this.auroraMesh.position.y = this.camera.position.y + 34
-    ;(this.moonGlow.material as MeshBasicMaterial).opacity = this.moonGlowBase * mEdge
-    ;(this.moonDisc.material as MeshBasicMaterial).opacity = this.moonDiscBase * mEdge
-    this.moonGlow.visible = this.moonDiscBase * mEdge > 0.01
-
-    const night = this.moonDiscBase > 0.05
-    const gAz = night ? moonAzWorld : this.sunAz
-    const gMat = this.glint.material as MeshBasicMaterial
-    if (night) {
-      gMat.color.set('#9fc0e6')
-      gMat.opacity = this.moonDiscBase * 0.34
-    } else {
-      const w = 1 - smoothstep(0.05, 0.42, this.sunElev)
-      gMat.color.set('#ffe9b8').lerp(SUN_LOW, w)
-      gMat.opacity = this.lastDaylight * (0.14 + 0.4 * w)
-    }
-    const gLen = 92
-    const gWidth = night ? 6 : 7 + 8 * (1 - smoothstep(0.05, 0.42, this.sunElev))
-    this.glint.scale.set(gWidth, 1, gLen)
-    this.glint.rotation.y = gAz
-    this.glint.position.set(Math.sin(gAz) * (26 + gLen / 2), 0.06, Math.cos(gAz) * (26 + gLen / 2))
-    gMat.opacity *= 0.86 + 0.14 * Math.sin(this.skyTime * 2.6)
-    if (gMat.map) {
-      gMat.map.offset.x = Math.sin(this.skyTime * 1.7) * 0.012
-      gMat.map.offset.y = Math.sin(this.skyTime * 0.9 + 1.3) * 0.008
-    }
-    this.glint.visible = gMat.opacity > 0.015
-
-    this.stars.rotation.y = this.skyTime * 0.006
-    ;(this.stars.material as MeshBasicMaterial).opacity = this.starsBase
-    this.stars.visible = this.starsBase > 0.02
-    this.fog.near = d * 1.16
-    this.fog.far = d * 2.05
   }
 
   photo = false
-  private photoFx: PhotoFx | null = null
   private fovTarget = FOV
   private polarTarget: number | null = null
   private beforePhoto = { polar: 0, distance: 0 }
@@ -1192,16 +907,10 @@ export class Stage {
       this.fovTarget = PHOTO_FOV
       this.polarTarget = this.camera.aspect < 1 ? PHOTO_POLAR_PORTRAIT : PHOTO_POLAR
       this.distance = BASE_ZOOM
-      void import('./photo').then(({ PhotoFx }) => {
-        if (!this.photo || this.photoFx) return
-        this.photoFx = new PhotoFx(this.renderer, this.scene, this.camera)
-      })
     } else {
       this.fovTarget = FOV
       this.polarTarget = this.beforePhoto.polar
       this.distance = this.beforePhoto.distance
-      this.photoFx?.dispose()
-      this.photoFx = null
     }
   }
 
@@ -1217,21 +926,30 @@ export class Stage {
         this.polarTarget = null
       }
     }
+    const tilt = this.photo ? 1 : 0
+    this.pipeline.look.tilt += (tilt - this.pipeline.look.tilt) * k
     const df = this.fovTarget - this.camera.fov
     if (df === 0) return
     this.camera.fov = Math.abs(df) < 0.02 ? this.fovTarget : this.camera.fov + df * k
     this.camera.updateProjectionMatrix()
-    this.fitVignette()
   }
 
-  private fitVignette(): void {
-    const z = -this.vignette.position.z
-    const vh = 2 * z * Math.tan((this.camera.fov * Math.PI) / 360)
-    this.vignette.scale.set(vh * this.camera.aspect, vh, 1)
+  get quality(): string {
+    return this.pipeline.tier.label
   }
+
+  pace(ms: number): void {
+    if (!this.governor.feed(ms)) return
+    this.applyTier()
+    this.resize()
+  }
+
+  private frames = 0
 
   render(): void {
-    if (this.photoFx) this.photoFx.render()
-    else this.renderer.render(this.scene, this.camera)
+    this.fitShadow()
+    this.renderer.shadowMap.needsUpdate = this.frames++ % this.pipeline.tier.shadowEvery === 0
+    this.renderer.info.reset()
+    this.pipeline.render()
   }
 }

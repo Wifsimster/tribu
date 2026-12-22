@@ -9,8 +9,9 @@ const server = target ? null : await serveDist()
 const base = target ?? server.url
 
 const RUNS = [
-  { label: 'partie neuve', query: '', save: null },
-  { label: 'âge 10', query: '?nomenu=1&h=0.25', save },
+  { label: 'partie neuve', query: '?q=haute', save: null },
+  { label: 'âge 10', query: '?nomenu=1&h=0.25&q=haute', save },
+  { label: 'âge 10, palier minimal', query: '?nomenu=1&h=0.25&q=minimale', save },
 ]
 
 const browser = await launch()

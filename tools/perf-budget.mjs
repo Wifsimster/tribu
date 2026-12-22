@@ -8,8 +8,8 @@ const budget = JSON.parse(await readFile(new URL('tools/perf-budget.json', root)
 const save = JSON.parse(await readFile(new URL('tools/saves/age10.json', root), 'utf8'))
 
 const VIEWS = {
-  desktop: { viewport: { width: 640, height: 400 }, deviceScaleFactor: 1, isMobile: false, hasTouch: false },
-  mobile: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true },
+  desktop: { viewport: { width: 640, height: 400 }, deviceScaleFactor: 1, isMobile: false, hasTouch: false, tier: 'haute' },
+  mobile: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, tier: 'moyenne' },
 }
 
 const actAt = process.argv.indexOf('--act')
@@ -20,7 +20,7 @@ const browser = await launch()
 const results = []
 let failed = false
 try {
-  for (const [name, view] of Object.entries(VIEWS)) {
+  for (const [name, { tier, ...view }] of Object.entries(VIEWS)) {
     const context = await browser.newContext({ ...view, locale: 'fr-FR' })
     await blockAudience(context)
     await context.addInitScript((s) => {
@@ -29,7 +29,7 @@ try {
     }, save)
     const page = await context.newPage()
     const console_ = watchConsole(page)
-    await page.goto(`${server.url}?nomenu=1&h=0.25${act}`, { waitUntil: 'domcontentloaded', timeout: 120000 })
+    await page.goto(`${server.url}?nomenu=1&h=0.25&q=${tier}${act}`, { waitUntil: 'domcontentloaded', timeout: 120000 })
     await page.waitForFunction(() => window.__tribu?.ready === true, null, { timeout: 120000 })
     await page.waitForTimeout(8000)
     const samples = await page.evaluate(

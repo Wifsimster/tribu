@@ -12,7 +12,9 @@ export type VehicleId =
   | 'car'
   | 'plane'
 
-export const BOAT_MODELS: readonly VehicleId[] = [
+export type BoatId = 'raft' | 'canoe' | 'sailboat' | 'caravel' | 'steamer' | 'motorboat'
+
+export const BOAT_MODELS: readonly BoatId[] = [
   'raft',
   'canoe',
   'sailboat',
@@ -58,6 +60,16 @@ export const VEHICLE_SCALE: Record<VehicleId, number> = {
   car: 1.7,
   plane: 2.5,
 }
+
+export const BOAT_DRAFT = {
+  raft: 0.2,
+  canoe: 0.24,
+  sailboat: 0.46,
+  caravel: 0.6,
+  steamer: 0.8,
+  motorboat: 0.46,
+  merchant: 0.6,
+} satisfies Partial<Record<VehicleId, number>>
 
 const OFFSET: Record<VehicleId, readonly [number, number, number]> = {
   raft: [0.159, -0.018, 0.005],

@@ -36,6 +36,7 @@ import { beltFor, beltPath, beltRadius, cleanBelt, growBelt, insideBelt, nearest
 import { TOOLS, WONDER_BY_AGE } from '../game/content'
 import { halfSpanOf, heightOf } from './model-geo'
 import { loadModels, modelGeometry, modelGeometryReady } from './models'
+import { plantPosts } from './engine/water'
 import { VEHICLE_SCALE, headingYaw, vehicleGeometry, type VehicleId } from './vehicles'
 import type { Footprint, GroundSource } from './ground'
 import {
@@ -278,6 +279,16 @@ function glowDisc(radius: number, color: Color, alpha: number, segments = 18): B
     rgba[i * 4 + 2] = color.b
     rgba[i * 4 + 3] = alpha * (1 - smoothstep(0, 1, d))
   }
+  geo.setAttribute('color', new BufferAttribute(rgba, 4))
+  geo.deleteAttribute('uv')
+  return geo
+}
+
+function bulb(radius: number, color: Color, power: number): BufferGeometry {
+  const geo = new SphereGeometry(radius, 6, 4)
+  const n = geo.attributes.position!.count
+  const rgba = new Float32Array(n * 4)
+  for (let i = 0; i < n; i++) rgba.set([color.r * power, color.g * power, color.b * power, 1], i * 4)
   geo.setAttribute('color', new BufferAttribute(rgba, 4))
   geo.deleteAttribute('uv')
   return geo
@@ -1390,18 +1401,18 @@ export class Village implements GroundSource {
 
     this.flame = new Mesh(
       new ConeGeometry(0.34, 1.16, 7),
-      new MeshBasicMaterial({ color: 0xef8536 }),
+      new MeshBasicMaterial({ color: new Color(0xef8536).multiplyScalar(1.9) }),
     )
     this.flame.position.y = 0.78
     this.core = new Mesh(
       new ConeGeometry(0.18, 0.7, 6),
-      new MeshBasicMaterial({ color: 0xffe49a }),
+      new MeshBasicMaterial({ color: new Color(0xffe49a).multiplyScalar(3) }),
     )
     this.core.position.y = 0.62
 
     this.embers = new InstancedMesh(
       new IcosahedronGeometry(0.045, 0),
-      new MeshBasicMaterial({ color: 0xffb457 }),
+      new MeshBasicMaterial({ color: new Color(0xffb457).multiplyScalar(3) }),
       7,
     )
     this.embers.frustumCulled = false
@@ -1457,10 +1468,10 @@ export class Village implements GroundSource {
       this.embers.visible = false
       this.smoke.visible = false
       this.core.geometry.dispose()
-      this.core.geometry = new IcosahedronGeometry(0.12, 1)
-      ;(this.core.material as MeshBasicMaterial).color.set(0xffedbe)
+      this.core.geometry = new IcosahedronGeometry(0.17, 1)
+      ;(this.core.material as MeshBasicMaterial).color.set(0xffedbe).multiplyScalar(3.4)
       this.core.scale.setScalar(1)
-      this.core.position.set(0.58, 3.18, 0)
+      this.core.position.set(0.58, 3.02, 0)
       this.fireLight.color.set(0xffd9a0)
       this.fireLight.distance = 13
       this.fireLight.position.set(0.58, 3.05, 0)
@@ -2260,7 +2271,10 @@ export class Village implements GroundSource {
       }
       if (best) break
     }
-    if (!best) return
+    if (!best) {
+      plantPosts([])
+      return
+    }
     const dir = Math.atan2(best.x, best.z)
     const dx = Math.sin(dir)
     const dz = Math.cos(dir)
@@ -2282,19 +2296,13 @@ export class Village implements GroundSource {
         ),
       )
     }
-    for (const t of [1.1, 2.9]) {
-      for (const side of [-1, 1]) {
-        p.push(
-          part(
-            new CylinderGeometry(0.075, 0.09, y + 0.5, 6),
-            C.woodDark,
-            best.x + dx * t + dz * side * 0.5,
-            y * 0.5 - 0.12,
-            best.z + dz * t - dx * side * 0.5,
-          ),
-        )
-      }
-    }
+    const posts: { x: number; z: number }[] = []
+    for (const t of [1.1, 2.9])
+      for (const side of [-1, 1])
+        posts.push({ x: best.x + dx * t + dz * side * 0.5, z: best.z + dz * t - dx * side * 0.5 })
+    for (const at of posts)
+      p.push(part(new CylinderGeometry(0.075, 0.09, y + 0.5, 6), C.woodDark, at.x, y * 0.5 - 0.12, at.z))
+    plantPosts(posts)
     this.jettyEnd = { x: best.x + dx * 3.5, z: best.z + dz * 3.5, yaw: dir }
     p.push(
       part(
@@ -3938,6 +3946,7 @@ export class Village implements GroundSource {
       all.push(part(new ConeGeometry(0.26, 0.2, 9), iron, q.x + 0.54, q.y + 2.9, q.z))
       all.push(part(new SphereGeometry(0.11, 7, 5), C.emberFlame, q.x + 0.54, q.y + 2.76, q.z))
       glow.push(glowDisc(2.4, pool, 0.42, 16).translate(q.x + 0.5, q.y + 0.03, q.z))
+      glow.push(bulb(0.17, warm, 5).translate(q.x + 0.54, q.y + 2.66, q.z))
       glow.push(
         glowDisc(0.8, warm, 0.8, 12)
           .rotateX(Math.PI / 2 - 0.5)
@@ -5409,7 +5418,7 @@ export class Village implements GroundSource {
     }
     if (this.beaconHalo) {
       const b = 0.78 + Math.sin(t * 1.35) * 0.13 + Math.sin(t * 3.7) * 0.04
-      this.beaconHalo.material.opacity = b
+      this.beaconHalo.material.opacity = b * (1 - 0.65 * daylight)
       this.beaconHalo.scale.setScalar(Village.BEACON_HALO * (0.94 + (b - 0.78) * 0.55))
     }
     if (this.electric) {

@@ -1,9 +1,13 @@
 import { chromium } from 'playwright'
 
 export async function launch() {
+  const gpu = process.env.PW_GPU === '1'
   return chromium.launch({
     executablePath: process.env.PW_CHROME || undefined,
-    args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+    channel: gpu ? 'chromium' : undefined,
+    args: gpu
+      ? ['--enable-gpu', '--ignore-gpu-blocklist']
+      : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
   })
 }
 

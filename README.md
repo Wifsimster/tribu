@@ -85,11 +85,22 @@ flowchart TD
         S3 <--> S2
     end
     subgraph rendu [Rendu three.js]
-        R1[scene.ts<br/>caméra, lumière, brouillard]
+        R1[scene.ts<br/>caméra, lumière, météo]
         R2[island.ts<br/>terrain et décor instanciés]
         R3[settler.ts<br/>le colon]
         R4[village.ts<br/>feu et bâtiments]
         R5[controls.ts<br/>orbite, pinch, tap]
+        subgraph moteur [engine/ - le moteur d'image]
+            E1[atmosphere.ts<br/>ciel, soleil, lune, aurore]
+            E2[water.ts + shore.ts<br/>mer et distance au rivage]
+            E3[pipeline.ts<br/>HDR, occlusion, bloom, composition]
+            E4[quality.ts<br/>paliers et repli automatique]
+        end
+        R1 --> E3
+        R2 --> E2
+        E1 -- même ciel --> E2
+        E3 -- image précédente --> E2
+        E4 --> E3
     end
     subgraph ui [Interface]
         U1[hud.ts + style.css]
@@ -114,8 +125,24 @@ flowchart TD
   membre) et les mécanismes animés du village (train, moulin, voiture…)
   restent un mesh chacun. Le plafond vérifié est celui de l'âge 10, voir
   [Budget de rendu](#budget-de-rendu).
-- **DPR bridé sur mobile.** `Math.min(devicePixelRatio, 1.75)` sur pointeur
-  grossier : c'est la différence entre 60 fps et 25 fps sur un Android milieu de gamme.
+- **Une image HDR, composée une seule fois.** La scène est dessinée en flottants
+  16 bits avec MSAA, puis passe par l'occlusion ambiante (GTAO, demi-résolution),
+  le bloom et une passe finale unique qui porte ACES, l'étalonnage, le vignettage et
+  le tramage. La palette reste la référence : `untone()` inverse ACES pour que le ciel
+  et la brume tombent exactement sur leurs couleurs.
+- **La mer est un seul plan et un seul shader.** `shore.ts` calcule la distance
+  exacte à la côte, hexagone par hexagone ; le shader en tire le fond vu par
+  réfraction, l'absorption, l'écume et les caustiques. Les reflets relisent l'image
+  précédente au lieu de redessiner la scène : aucun appel de dessin de plus.
+- **Le ciel est une fonction, pas une texture.** `skyAt()` sert au fond, à la fonte de la
+  mer dans l'horizon et aux reflets : il n'y a pas de couture à l'horizon.
+- **Quatre paliers de qualité.** `haute`, `moyenne`, `sobre`, `minimale`
+  (`engine/quality.ts`). Un écran tactile part de `moyenne` (DPR 1,75). Si la médiane
+  des images reste au-dessus de 24 ms, le jeu descend d'un palier ; si descendre jusqu'en bas n'y change
+  rien (cadence bridée par le système), il revient au palier de départ.
+  `?q=haute` fige un palier, `?fps=1` affiche le palier courant.
+- **WebGL 2, pas WebGPU.** La faune et la végétation injectent leur animation dans les
+  matériaux de three.js (`onBeforeCompile`), ce que le moteur WebGPU n'accepte pas.
 - **Contrôles maison plutôt qu'`OrbitControls`.** Un doigt oriente, deux doigts
   zooment, un appui court est un tap. Pas de translation : le village ne peut pas
   être perdu hors écran.
@@ -164,10 +191,13 @@ graine 1337042, 31 bâtiments, 12 parcelles, produite par
 rapport que 1440×900) et en téléphone (390×844). Il échoue au-delà des
 plafonds de `tools/perf-budget.json`.
 
-| Vue | Mesure (v3.67.0, 2026-10-21) | Plafond |
+| Vue | Mesure (v3.73.0, 2026-12-22) | Plafond |
 |---|---|---|
-| Bureau | 77 à 82 appels, 126 700 triangles | 90 appels, 140 000 triangles |
-| Téléphone | 80 à 81 appels, 126 500 triangles | 90 appels, 140 000 triangles |
+| Bureau, palier `haute` | 84 à 85 appels, 133 500 triangles | 90 appels, 140 000 triangles |
+| Téléphone, palier `moyenne` | 84 à 85 appels, 133 500 triangles | 90 appels, 140 000 triangles |
+
+Le compte couvre toutes les passes de l'image, plein écran comprises. Le palier est
+figé par `?q=` : sous SwiftShader, le repli automatique le changerait en cours de mesure.
 
 Le plafond vaut la mesure plus 10 % environ. Une PR qui dépasse la mesure de
 plus de 5 % donne le chiffre et la raison dans sa description. Relever un
@@ -199,7 +229,8 @@ chargement — jamais après, le `pagehide` → `game.flush()` écraserait l'inj
 et laisse le jeu construire son monde à partir de cet état.
 
 ```bash
-node tools/screenshot-readme.mjs
+corepack pnpm preview --port 4179
+PW_GPU=1 node tools/screenshot-readme.mjs http://127.0.0.1:4179/
 ffmpeg -y -i docs/screenshot.png -vf "scale=1600:-1:flags=lanczos" docs/screenshot.png
 ```
 

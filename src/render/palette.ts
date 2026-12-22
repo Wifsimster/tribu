@@ -50,6 +50,14 @@ export const LIGHT = {
   exposure: 1.1,
 } as const
 
+export const NIGHT = {
+  moon: new Color('#b7cbf3'),
+  moonIntensity: 0.62,
+  hemiSky: new Color('#6f97d8'),
+  hemiGround: new Color('#33456a'),
+  hemiIntensity: 0.5,
+} as const
+
 export const AGE_SKY_MIX = 0
 export const AGE_HAZE_MIX = 0
 
